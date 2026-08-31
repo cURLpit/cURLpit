@@ -1,8 +1,10 @@
 # [cURLpit](https://github.com/curlpit/curlpit)
 
-Curlpit is a PSR-15 middleware orchestrator for PHP – with branching, looping, and declarative flow control built in.
+Curlpit is a PSR-15 middleware orchestrator micro framework for PHP – with branching, looping, declarative flow control, and multi-API aggregation built in.
 
-Most middleware stacks are pipelines: request goes in, response comes out, linearly. Curlpit treats the middleware stack as an **instruction sequence** – with a program counter, named labels, conditional jumps, and loops. Business logic that would otherwise be hardcoded in handlers can be expressed as configuration.
+Most middleware stacks are pipelines: request goes in, response comes out, linearly. Curlpit treats the middleware stack as an **instruction sequence** – with a program counter, named labels, conditional jumps, loops, and collection mapping. Business logic that would otherwise be hardcoded in handlers can be expressed as configuration.
+
+> cURLpit isn't meant to replace your application logic entirely — only the parts that refuse to stay static.
 
 ## Installation
 
@@ -25,11 +27,15 @@ composer require guzzlehttp/psr7
 |  | Standard PSR-15 | Curlpit |
 | --- | --- | --- |
 | Execution | Linear chain | Instruction sequence (program counter) |
-| Branching | None | `JumpMiddleware` (conditional goto) |
+| Branching | None | `JumpMiddleware`, `IfMiddleware` |
 | Looping | None | `LoopMiddleware` + `LoopContext` |
+| Collection mapping | None | `MapMiddleware` + `CollectMiddleware` |
+| Flow control | None | `BreakMiddleware`, `ContinueMiddleware`, `HaltMiddleware` |
+| HTTP client | None | `HttpMiddleware` (Guzzle → cURL → file_get_contents) |
 | State | Informal | Explicit Set/Get/Inc/Dec middleware |
 | Error handling | Manual | Built-in `ErrorHandlerMiddleware` |
-| Config | Code only | JSON-declarable |
+| Config | Code only | JSON-declarable with `use` aliases |
+| Environment | Hardcoded | `{env:VAR}` token interpolation |
 
 ## Quick start
 
@@ -50,7 +56,8 @@ class MyApp extends Application
     }
 }
 
-$app      = new MyApp($responseFactory, $streamFactory);
+$app      = (new MyApp($responseFactory, $streamFactory))
+                ->withConfig(ConfigLoader::fromFile(__DIR__ . '/middleware.json'));
 $response = $app->handle($serverRequest);
 (new Emitter())->emit($response);
 ```
@@ -74,6 +81,64 @@ $response = $app->handle($serverRequest);
 }
 ```
 
+### `use` aliases
+
+Avoid repeating full class names throughout `middleware.json`. Aliases are resolved
+at config load time by `ConfigLoader`, including inside nested `middleware` blocks:
+
+```json
+{
+    "use": {
+        "Http":     "Curlpit\\Core\\Middleware\\HttpMiddleware",
+        "Map":      "Curlpit\\Core\\Middleware\\MapMiddleware",
+        "Collect":  "Curlpit\\Core\\Middleware\\CollectMiddleware",
+        "If":       "Curlpit\\Core\\Middleware\\IfMiddleware",
+        "Break":    "Curlpit\\Core\\Middleware\\BreakMiddleware",
+        "Continue": "Curlpit\\Core\\Middleware\\ContinueMiddleware",
+        "Noop":     "Curlpit\\Core\\Middleware\\NoopMiddleware",
+        "Halt":     "Curlpit\\Core\\Middleware\\HaltMiddleware"
+    },
+    "middleware": [
+        { "Http": { "url": "https://api.example.com/posts" } }
+    ]
+}
+```
+
+## Token interpolation
+
+All middleware that accepts string values supports token interpolation via `Interpolator`:
+
+| Token | Resolves to |
+|---|---|
+| `{attr:key}` | Request attribute |
+| `{attr:key.nested.path}` | Dot-notation into array attribute |
+| `{context:key}` | LoopContext value |
+| `{env:VAR_NAME}` | Environment variable (`.env` via phpdotenv) |
+
+```json
+"url":     "https://api.example.com/users/{attr:current_post.userId}",
+"headers": { "x-api-key": "{env:MY_API_KEY}" }
+```
+
+Custom token types can be added by extending `Curlpit\Core\Interpolator::resolveToken()`.
+
+### Environment-aware configuration
+
+The `{env:...}` token makes the same `middleware.json` work across environments
+without any PHP code changes – only `.env` differs:
+
+```
+# .env.dev
+PAYMENTS_API_URL=https://sandbox.stripe.com
+
+# .env.prod
+PAYMENTS_API_URL=https://api.stripe.com
+```
+
+```json
+"url": "{env:PAYMENTS_API_URL}/transactions/{attr:order.id}"
+```
+
 ## Condition DSL
 
 ```
@@ -89,22 +154,108 @@ Operators: `eq`, `neq`, `gt`, `gte`, `lt`, `lte`. Without an operator, truthy ch
 
 ## Built-in middleware
 
+### Core
+
 * **`RequestHandler`** – PSR-15 handler with program counter and label-based jumps
 * **`JumpMiddleware`** – conditional branch to a named label (`else_label` for two-way branch)
+* **`IfMiddleware`** – compile-time construct translating to `Jump` + label combinations. Both `then` and `else` support full nested pipelines. `else` is optional.
 * **`LoopMiddleware`** – repeat a sub-handler while a condition holds
+* **`BreakMiddleware`** – breaks out of the enclosing `LoopMiddleware` or `MapMiddleware`. Analogous to C's `break`.
+* **`ContinueMiddleware`** – skips the remainder of the current iteration. Analogous to C's `continue`.
 * **`TryMiddleware`** – execute a sub-handler, jump to catch label on exception
-* **`LoopContext`** – mutable state container for loop iterations
+* **`MapMiddleware`** – iterates a collection attribute, runs inner pipeline per item. Supports `source_path` dot-notation for envelope unwrapping. Multiple nested instances must use distinct `accumulator_attr` values.
+* **`CollectMiddleware`** – gathers key-value pairs from request attributes, LoopContext, and env vars into `MapAccumulator`. Must be used inside a `MapMiddleware` pipeline.
+* **`HttpMiddleware`** – outgoing HTTP request with transport fallback: Guzzle → cURL → file_get_contents. Supports full token interpolation in URL, headers, and body.
 * **`RoutingMiddleware`** – path pattern matching with `{param}` placeholders, 404/405 aware
 * **`DispatchMiddleware`** – resolves and calls the matched handler via an injected resolver callable
 * **`ErrorHandlerMiddleware`** – catches all exceptions, returns JSON or plaintext based on Accept header
 * **`SetVariableMiddleware`** / **`GetVariableMiddleware`** – read/write request attributes
 * **`IncrementMiddleware`** / **`DecrementMiddleware`** – numeric counters in request attributes
-* **`ConfigLoader`** – loads and validates `middleware.json`, standalone and cacheable
+* **`NoopMiddleware`** – passes the request unchanged. Used as a label anchor (e.g. in `IfMiddleware` else branches) or as a placeholder.
+* **`HaltMiddleware`** – terminates the pipeline immediately and returns a response without calling the next handler. Supports static `status_code` and dynamic `status_attr`.
+* **`LoopContext`** – mutable state container for loop iterations
+* **`MapAccumulator`** – mutable result container for `MapMiddleware` iterations.
+* **`FlowSignal`** – mutable PSR-7 compliant signal object for break/continue communication between `BreakMiddleware`/`ContinueMiddleware` and the enclosing loop.
+* **`Interpolator`** – unified token resolver shared by `HttpMiddleware`, `CollectMiddleware`, and any custom middleware. Extensible via `resolveToken()` override.
+* **`ConfigLoader`** – loads and validates `middleware.json` with `use` alias resolution, standalone and cacheable
 * **`Emitter`** – sends PSR-7 responses to the SAPI with chunked streaming
+
+---
+
+### HttpMiddleware example
+
+```json
+{
+    "Curlpit\\Core\\Middleware\\HttpMiddleware": {
+        "url":               "https://api.example.com/posts/{attr:current_post.id}/comments",
+        "method":            "GET",
+        "headers":           { "Accept": "application/json", "x-api-key": "{env:API_KEY}" },
+        "store_response_as": "comments_raw",
+        "store_status_as":   "comments_status",
+        "timeout":           10
+    }
+}
+```
+
+### MapMiddleware + CollectMiddleware example
+
+```json
+{
+    "Curlpit\\Core\\Middleware\\MapMiddleware": {
+        "source_attr":      "posts_raw",
+        "source_path":      "data",
+        "item_attr":        "current_post",
+        "result_attr":      "final_results",
+        "accumulator_attr": "__map_posts",
+        "middleware": [
+            {
+                "Curlpit\\Core\\Middleware\\HttpMiddleware": {
+                    "url":               "https://api.example.com/users/{attr:current_post.userId}",
+                    "store_response_as": "user_raw",
+                    "store_status_as":   "user_status"
+                }
+            },
+            {
+                "Curlpit\\Core\\Middleware\\IfMiddleware": {
+                    "condition": { "type": "attr", "name": "user_status", "eq": 404 },
+                    "then": [ { "Curlpit\\Core\\Middleware\\ContinueMiddleware": {} } ]
+                }
+            },
+            {
+                "Curlpit\\Core\\Middleware\\CollectMiddleware": {
+                    "accumulator_attr": "__map_posts",
+                    "template": {
+                        "post": "{attr:current_post}",
+                        "user": "{attr:user_raw}"
+                    }
+                }
+            }
+        ]
+    }
+}
+```
+
+### IfMiddleware example
+
+```json
+{
+    "Curlpit\\Core\\Middleware\\IfMiddleware": {
+        "condition": { "type": "attr", "name": "api_status", "eq": 503 },
+        "then": [
+            { "Curlpit\\Core\\Middleware\\HaltMiddleware": { "status_code": 503 } }
+        ],
+        "else": [
+            { "Curlpit\\Core\\Middleware\\NoopMiddleware": {} }
+        ]
+    }
+}
+```
+
+---
 
 ## Using third-party PSR-15 middleware
 
-Any PSR-15 compliant middleware works with Curlpit without modification or wrappers – including inside loops and try bodies. Curlpit's flow control state (`__pc`, `__jump_to`) travels in request attributes and is invisible to third-party middleware.
+Any PSR-15 compliant middleware works with Curlpit without modification or wrappers – including inside loops, maps, and try bodies. Curlpit's flow control state (`__pc`, `__jump_to`, `__flow_signal`) travels in request attributes and is invisible to third-party middleware.
 
 ### Static wiring (explicit)
 
@@ -124,29 +275,21 @@ protected function instantiate(string $class, array $options): MiddlewareInterfa
 
 Curlpit supports **fully declarative middleware configuration** via `middleware.json`.
 
-For simpler cases, there is **no need to register or wire anything in your application code**.  
+For simpler cases, there is **no need to register or wire anything in your application code**.
 All dependencies, configuration values, and even method calls can be defined in a single place.
 
-Unlike reflection-based autowire (as found in PHP-DI or Symfony), declarative autowire is **explicit**: you describe the full object graph in JSON. Nothing is inferred automatically – which means no surprises, no hidden reflection overhead, and no extra dependencies.
+Constructor parameter names must match the keys in `middleware.json` – snake_case is the convention
+for autowire-compatible middleware (e.g. `store_response_as` maps directly to the JSON key).
+
+> **Note:** Declarative autowire is experimental. The API may change in future versions.
 
 ---
 
-### Example
-
-Install any PSR-15 middleware:
+### Middlewares/AccessLog + Monolog
 
 ```
-composer require middlewares/http-authentication
 composer require middlewares/access-log monolog/monolog
 ```
-
-Generate a password hash:
-
-```
-php -r "echo password_hash('your password', PASSWORD_DEFAULT);"
-```
-
-Define everything in `middleware.json`:
 
 ```json
 {
@@ -168,7 +311,30 @@ Define everything in `middleware.json`:
           }
         }
       }
-    },
+    }
+  ]
+}
+```
+
+---
+
+### Middlewares/BasicAuthentication
+
+```
+composer require middlewares/http-authentication
+```
+
+Generate a password hash – the middleware uses `password_verify()` internally,
+so plain text passwords will never match. The hash is safe to store in
+`middleware.json`: even if the file is exposed, it cannot be reversed.
+
+```
+php -r "echo password_hash('your_password', PASSWORD_DEFAULT);"
+```
+
+```json
+{
+  "middleware": [
     {
       "Middlewares\\BasicAuthentication": {
         "autowire": {
@@ -181,99 +347,31 @@ Define everything in `middleware.json`:
 }
 ```
 
-And that's it.
-
-> **Note:** Declarative autowire is experimental. The API may change in future versions.
-
 ## PSR-11 container integration
 
-> **This is an optional integration.** Most projects will not need it. If declarative autowire covers your use case, there is nothing to install or configure here.
+> **This is an optional integration.** Most projects will not need it.
 
-For projects where middleware share services (loggers, database connections, etc.) and a PSR-11 container is already in use, Curlpit provides `ContainerApplication` – a drop-in replacement for `Application` that resolves middleware from any PSR-11 compatible container.
-
-Install `psr/container` and a compatible container implementation of your choice:
-
-```
-composer require psr/container
-composer require php-di/php-di   # or symfony/dependency-injection, etc.
-```
+For projects where middleware share services (loggers, database connections, etc.) and a PSR-11 container is already in use, Curlpit provides `ContainerApplication`:
 
 ```php
 use Curlpit\App\ContainerApplication;
-use Curlpit\Core\Emitter;
 
 $app      = new ContainerApplication($responseFactory, $streamFactory, $container);
 $response = $app->handle($serverRequest);
 (new Emitter())->emit($response);
 ```
 
-The `middleware.json` flow config stays unchanged. `ContainerApplication` only affects how middleware instances are created.
-
 ### Resolution order
 
-1. **PSR-11 container** – if the container knows the class, it resolves it (interface binding, singletons, full DI power)
-2. **Declarative autowire** – if the container does not know the class, Curlpit's built-in JSON-based wiring handles it as usual
+1. **PSR-11 container** – if the container knows the class, it resolves it
+2. **Declarative autowire** – fallback for classes the container doesn't know
 
-This means you can mix both approaches per middleware: use the container for your own middleware, declarative autowire for simpler third-party ones.
+## Complete example
 
-### What the container adds over declarative autowire
-
-| | Declarative autowire | PSR-11 container |
-| --- | --- | --- |
-| Extra dependencies | None | `psr/container` + a container impl |
-| Interface → implementation binding | No | Yes |
-| Shared instances (singletons) | No | Yes |
-| Wiring lives in | `middleware.json` | PHP (container definitions) |
-| Best for | Third-party middleware, simple cases | Your own middleware, shared services |
-
-### Example with PHP-DI
-
-```php
-use DI\ContainerBuilder;
-
-$builder = new ContainerBuilder();
-$builder->addDefinitions([
-    // one shared PDO across all middleware
-    PDO::class => \DI\factory(fn() => new PDO('mysql:host=localhost;dbname=myapp', 'user', 'pass')),
-
-    // interface → implementation binding
-    Psr\Log\LoggerInterface::class => \DI\factory(function () {
-        $logger = new Monolog\Logger('app');
-        $logger->pushHandler(new Monolog\Handler\StreamHandler('../logs/app.log'));
-        return $logger;
-    }),
-
-    // constructor dependencies resolved automatically from the container
-    App\Middleware\AuthMiddleware::class  => \DI\autowire(),
-    App\Middleware\AuditMiddleware::class => \DI\autowire(),
-]);
-
-$app = new ContainerApplication($responseFactory, $streamFactory, $builder->build());
-```
-
-In `middleware.json`, these middleware need no `autowire` block – an empty options object is enough:
-
-```json
-{
-  "middleware": [
-    { "Curlpit\\Core\\Middleware\\ErrorHandlerMiddleware": { "debug": false } },
-    { "App\\Middleware\\AuthMiddleware": {} },
-    { "App\\Middleware\\AuditMiddleware": {} }
-  ]
-}
-```
-
-### Conflict detection
-
-If a class is registered in the container **and** has a declarative `autowire` block in `middleware.json`, the container takes precedence and the `autowire` block is ignored. Curlpit will emit an `E_USER_NOTICE` to make the stale configuration visible:
-
-```
-[cURLpit] 'App\Middleware\AuthMiddleware' is registered in the container AND has a
-declarative autowire block in middleware.json. The container takes precedence; the
-autowire block is ignored. Remove it from middleware.json to suppress this notice.
-```
-
-This typically surfaces after a refactor where a container registration was added but the JSON `autowire` block was not cleaned up. Remove the `autowire` block from `middleware.json` to resolve it.
+See `middleware.example.json` for a full pipeline demonstrating all built-in middleware
+working together: multi-API aggregation across 3 domains, conditional branching,
+iteration flow control with break/continue, environment-based auth, and graceful
+error handling with halt.
 
 ## Example project
 
