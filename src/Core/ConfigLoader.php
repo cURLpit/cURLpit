@@ -41,17 +41,23 @@ final class ConfigLoader
 
         return self::fromJson($json);
     }
+public static function fromJson(string $json): self
+{
+    $data = json_decode($json, true, 512, JSON_THROW_ON_ERROR);
 
-    public static function fromJson(string $json): self
-    {
-        $data = json_decode($json, true, 512, JSON_THROW_ON_ERROR);
-
-        if (!isset($data['middleware']) || !is_array($data['middleware'])) {
-            throw new \RuntimeException("Config must have a 'middleware' array");
-        }
-
-        return new self($data);
+    if (!isset($data['middleware']) || !is_array($data['middleware'])) {
+        throw new \RuntimeException("Config must have a 'middleware' array");
     }
+
+    if (isset($data['use'])) {
+        if (!is_array($data['use'])) {
+            throw new \RuntimeException("Config 'use' must be an object of alias => class pairs");
+        }
+        $data['middleware'] = self::resolveAliases($data['middleware'], $data['use']);
+    }
+
+    return new self($data);
+}
 
     public static function fromArray(array $config): self
     {
@@ -91,6 +97,34 @@ final class ConfigLoader
 
         return $stack;
     }
+
+private static function resolveAliases(array $middleware, array $aliases): array
+{
+    foreach ($middleware as &$entry) {
+        $alias = array_key_first($entry);
+
+        if (isset($aliases[$alias])) {
+            $entry = [$aliases[$alias] => $entry[$alias]];
+        }
+
+        // Recurse into nested middleware blocks (LoopMiddleware, MapMiddleware, TryMiddleware)
+        $class   = array_key_first($entry);
+        $options = $entry[$class];
+
+        if (isset($options['middleware']) && is_array($options['middleware'])) {
+            $entry[$class]['middleware'] = self::resolveAliases($options['middleware'], $aliases);
+        }
+
+        if (isset($options['body']['middleware']) && is_array($options['body']['middleware'])) {
+            $entry[$class]['body']['middleware'] = self::resolveAliases(
+                $options['body']['middleware'],
+                $aliases,
+            );
+        }
+    }
+    return $middleware;
+}
+
 
     public function raw(): array
     {
