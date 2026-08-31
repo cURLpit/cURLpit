@@ -172,7 +172,11 @@ class Application
                 $args[] = $this->streamFactory;
                 continue;
             }
+if ($type === \Curlpit\Core\Interpolator::class) {
+    $args[] = new \Curlpit\Core\Interpolator();
+    continue;
 
+}
             // Scalar/object from autowire block
             if (array_key_exists($name, $autowire)) {
                 $value = $autowire[$name];
@@ -248,26 +252,107 @@ class Application
                 continue;
             }
 
-            if ($class === \Curlpit\Core\Middleware\LoopMiddleware::class) {
-                $bodyMiddleware = $options['body']['middleware'] ?? [];
-                $bodyStack      = ConfigLoader::fromArray($bodyMiddleware)->getStack();
-                $maxIterations  = (int) ($options['max_iterations'] ?? 100);
-                $rf = $this->responseFactory;
-                $sf = $this->streamFactory;
+if ($class === \Curlpit\Core\Middleware\LoopMiddleware::class) {
+    $bodyMiddleware = $options['body']['middleware'] ?? [];
+    $bodyStack      = ConfigLoader::fromArray($bodyMiddleware)->getStack();
+    $maxIterations  = (int) ($options['max_iterations'] ?? 100);
+    $rf = $this->responseFactory;
+    $sf = $this->streamFactory;
 
-                $handler->add(
-                    new LoopMiddleware(
-                        $this->buildCondition($options['condition'] ?? []),
-                        fn() => $this->buildHandler($bodyStack),
-                        $rf,
-                        $sf,
-                        $maxIterations,
-                    ),
-                    $label,
-                );
-                continue;
-            }
+    $userCondition = $this->buildCondition($options['condition'] ?? []);
+    $signal        = new \Curlpit\Core\FlowSignal();
 
+    // Wrap user condition: break signal short-circuits the loop
+    $condition = function (
+        \Curlpit\Core\LoopContext $ctx,
+        \Psr\Http\Message\ServerRequestInterface $req,
+    ) use ($userCondition, $signal): bool {
+        if ($signal->isBreak()) {
+            return false;
+        }
+        $signal->reset();
+        return $userCondition($ctx, $req);
+    };
+
+    $handler->add(
+        new \Curlpit\Core\Middleware\LoopMiddleware(
+            $condition,
+            function () use ($bodyStack, $signal): \Psr\Http\Server\RequestHandlerInterface {
+                // Inject the shared FlowSignal into every inner request
+                $innerHandler = $this->buildHandler($bodyStack);
+                return new class($innerHandler, $signal) implements \Psr\Http\Server\RequestHandlerInterface {
+                    public function __construct(
+                        private \Curlpit\Core\RequestHandler $inner,
+                        private \Curlpit\Core\FlowSignal $signal,
+                    ) {}
+                    public function handle(\Psr\Http\Message\ServerRequestInterface $request): \Psr\Http\Message\ResponseInterface {
+                        return $this->inner->handle(
+                            $request->withAttribute('__flow_signal', $this->signal),
+                        );
+                    }
+                };
+            },
+            $rf,
+            $sf,
+            $maxIterations,
+        ),
+        $label,
+    );
+    continue;
+}
+
+ 
+// IfMiddleware is not a real class – it is a compile-time construct that
+// translates into Jump + label combinations on the existing program counter
+// system. No new runtime primitive is needed.
+
+if ($class === 'Curlpit\\Core\\Middleware\\IfMiddleware') {
+    // Deterministic label: __if_0_then, __if_1_then, etc.
+    // Nested pipelines (Map/Loop body) are separate RequestHandlers,
+    // so indices do not collide across nesting levels.
+    $id        = '__if_' . $index;
+    $thenLabel = $id . '_then';
+    $elseLabel = $id . '_else';
+    $endLabel  = $id . '_end';
+ 
+    $thenStack = \Curlpit\Core\ConfigLoader::fromArray($options['then'] ?? [])->getStack();
+    $elseStack = \Curlpit\Core\ConfigLoader::fromArray($options['else'] ?? [])->getStack();
+    $hasElse   = !empty($elseStack);
+ 
+    $condition = $this->buildCondition($options['condition'] ?? []);
+ 
+    // JumpMiddleware: condition true → then, false → else (or end if no else)
+    $handler->add(
+        new \Curlpit\Core\Middleware\JumpMiddleware(
+            $condition,
+            $thenLabel,
+            $hasElse ? $elseLabel : $endLabel,
+        ),
+        $label,
+    );
+// then branch
+foreach ($thenStack as $i => ['class' => $mwClass, 'options' => $mwOptions, 'label' => $mwLabel]) {
+    $mw = $this->instantiate($mwClass, $mwOptions);
+    $handler->add($mw, $i === 0 ? $thenLabel : ($mwLabel ?? null));
+}
+
+// jump to end after then branch
+$handler->add(
+    new \Curlpit\Core\Middleware\JumpMiddleware(fn() => true, $endLabel),
+);
+
+// else branch (optional)
+if ($hasElse) {
+    foreach ($elseStack as $i => ['class' => $mwClass, 'options' => $mwOptions, 'label' => $mwLabel]) {
+        $mw = $this->instantiate($mwClass, $mwOptions);
+        $handler->add($mw, $i === 0 ? $elseLabel : ($mwLabel ?? null));
+    }
+}
+    // end anchor
+    $handler->add(new \Curlpit\Core\Middleware\NoopMiddleware(), $endLabel);
+ 
+    continue;
+}
             if ($class === \Curlpit\Core\Middleware\TryMiddleware::class) {
                 $bodyMiddleware = $options['body']['middleware'] ?? [];
                 $bodyStack      = ConfigLoader::fromArray($bodyMiddleware)->getStack();
@@ -284,6 +369,26 @@ class Application
                 );
                 continue;
             }
+if ($class === \Curlpit\Core\Middleware\MapMiddleware::class) {
+    $bodyMiddleware = $options['middleware'] ?? [];
+    $bodyStack      = \Curlpit\Core\ConfigLoader::fromArray($bodyMiddleware)->getStack();
+
+    $handler->add(
+        new \Curlpit\Core\Middleware\MapMiddleware(
+            source_attr:      $options['source_attr'],
+            item_attr:        $options['item_attr'],
+            result_attr:      $options['result_attr'],
+            handlerFactory:   fn() => $this->buildHandler($bodyStack),
+            source_path:      $options['source_path'] ?? null,
+            accumulator_attr: $options['accumulator_attr'] ?? '__map_accumulator',
+            max_iterations:   (int) ($options['max_iterations'] ?? 100),
+        ),
+        $label,
+    );
+    continue;
+}
+
+
 
             if (!class_exists($class)) {
                 throw new \RuntimeException("Middleware class not found: {$class}");
