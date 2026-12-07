@@ -237,8 +237,18 @@ if ($type === \Curlpit\Core\Interpolator::class) {
     private function buildHandler(array $stack): RequestHandler
     {
         $handler = new RequestHandler($this->responseFactory);
+        $this->compile($handler, $stack);
+        return $handler;
+    }
 
-        foreach ($stack as ['class' => $class, 'options' => $options, 'label' => $label]) {
+    /**
+     * Compiles a stack into the given handler. Recursive: IfMiddleware branches
+     * are compiled inline, so Ifs (and Jumps) can be nested to any depth.
+     * $prefix keeps the generated labels unique across nesting levels.
+     */
+    private function compile(RequestHandler $handler, array $stack, string $prefix = ''): void
+    {
+        foreach ($stack as $index => ['class' => $class, 'options' => $options, 'label' => $label]) {
 
             if ($class === \Curlpit\Core\Middleware\JumpMiddleware::class) {
                 $handler->add(
@@ -310,18 +320,18 @@ if ($class === 'Curlpit\\Core\\Middleware\\IfMiddleware') {
     // Deterministic label: __if_0_then, __if_1_then, etc.
     // Nested pipelines (Map/Loop body) are separate RequestHandlers,
     // so indices do not collide across nesting levels.
-    $id        = '__if_' . $index;
+    $id        = $prefix . '__if_' . $index;
     $thenLabel = $id . '_then';
     $elseLabel = $id . '_else';
     $endLabel  = $id . '_end';
- 
+
     $thenStack = \Curlpit\Core\ConfigLoader::fromArray($options['then'] ?? [])->getStack();
     $elseStack = \Curlpit\Core\ConfigLoader::fromArray($options['else'] ?? [])->getStack();
     $hasElse   = !empty($elseStack);
- 
+
     $condition = $this->buildCondition($options['condition'] ?? []);
- 
-    // JumpMiddleware: condition true → then, false → else (or end if no else)
+
+    // condition true -> then, false -> else (or end if there is no else)
     $handler->add(
         new \Curlpit\Core\Middleware\JumpMiddleware(
             $condition,
@@ -330,24 +340,18 @@ if ($class === 'Curlpit\\Core\\Middleware\\IfMiddleware') {
         ),
         $label,
     );
-// then branch
-foreach ($thenStack as $i => ['class' => $mwClass, 'options' => $mwOptions, 'label' => $mwLabel]) {
-    $mw = $this->instantiate($mwClass, $mwOptions);
-    $handler->add($mw, $i === 0 ? $thenLabel : ($mwLabel ?? null));
-}
 
-// jump to end after then branch
-$handler->add(
-    new \Curlpit\Core\Middleware\JumpMiddleware(fn() => true, $endLabel),
-);
+    // then branch (anchor + inline recursive compile)
+    $handler->add(new \Curlpit\Core\Middleware\NoopMiddleware(), $thenLabel);
+    $this->compile($handler, $thenStack, $id . '_t_');
+    $handler->add(new \Curlpit\Core\Middleware\JumpMiddleware(fn() => true, $endLabel));
 
-// else branch (optional)
-if ($hasElse) {
-    foreach ($elseStack as $i => ['class' => $mwClass, 'options' => $mwOptions, 'label' => $mwLabel]) {
-        $mw = $this->instantiate($mwClass, $mwOptions);
-        $handler->add($mw, $i === 0 ? $elseLabel : ($mwLabel ?? null));
+    // else branch (optional)
+    if ($hasElse) {
+        $handler->add(new \Curlpit\Core\Middleware\NoopMiddleware(), $elseLabel);
+        $this->compile($handler, $elseStack, $id . '_e_');
     }
-}
+
     // end anchor
     $handler->add(new \Curlpit\Core\Middleware\NoopMiddleware(), $endLabel);
  
@@ -396,8 +400,6 @@ if ($class === \Curlpit\Core\Middleware\MapMiddleware::class) {
 
             $handler->add($this->instantiate($class, $options), $label);
         }
-
-        return $handler;
     }
 
     // ── Condition DSL ────────────────────────────────────────

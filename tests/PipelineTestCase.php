@@ -60,7 +60,20 @@ abstract class PipelineTestCase extends TestCase
         return $label === null ? $e : [array_key_first($e) => ['name' => $name, 'label' => $label]];
     }
 
+    /** @param array<string,mixed> $cond */
+    protected static function whenAttr(string $attr, string $op, mixed $value): array
+    {
+        return ['type' => 'attr', 'name' => $attr, $op => $value];
+    }
 
+    protected static function if(array $condition, array $then, array $else = []): array
+    {
+        $o = ['condition' => $condition, 'then' => $then];
+        if ($else !== []) {
+            $o['else'] = $else;
+        }
+        return self::mw('If', $o);
+    }
 
 
 
