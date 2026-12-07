@@ -1,3 +1,4 @@
+<?php
 namespace Curlpit\Core\Middleware;
 
 use Psr\Http\Message\ResponseInterface;
