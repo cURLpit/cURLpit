@@ -34,6 +34,15 @@ abstract class PipelineTestCase extends TestCase
         return $app->handle($request);
     }
 
+    /** Same as execute(), but from a full config incl. "use" aliases (goes through ConfigLoader::fromJson). */
+    protected function runConfig(array $config): ResponseInterface
+    {
+        $factory = new Psr17Factory();
+        $app     = (new Application($factory, $factory))
+            ->withConfig(ConfigLoader::fromJson(json_encode($config, JSON_THROW_ON_ERROR)));
+
+        return $app->handle(new ServerRequest('GET', '/'));
+    }
 
     /** Runs the pipeline and returns the body of the (final) response as string. */
     protected function body(array $middleware, array $attributes = []): string

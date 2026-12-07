@@ -83,4 +83,24 @@ final class IfMiddlewareTest extends PipelineTestCase
         ]));
     }
 
+    public function testAliasesAreResolvedInsideThenAndElseBranches(): void
+    {
+        $r = $this->runConfig([
+            'use' => [
+                'Set'  => self::NS . 'SetVariableMiddleware',
+                'If'   => self::NS . 'IfMiddleware',
+                'Halt' => self::NS . 'HaltMiddleware',
+            ],
+            'middleware' => [
+                ['Set' => ['name' => 'c', 'value' => 1]],
+                ['If'  => [
+                    'condition' => self::whenAttr('c', 'eq', 1),
+                    'then'      => [['If' => ['condition' => self::whenAttr('c', 'eq', 1), 'then' => [['Set' => ['name' => 'r', 'value' => 'deep']]]]]],
+                ]],
+                ['Halt' => ['body_attr' => 'r']],
+            ],
+        ]);
+
+        $this->assertSame('deep', (string) $r->getBody());
+    }
 }

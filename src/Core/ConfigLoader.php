@@ -115,6 +115,12 @@ private static function resolveAliases(array $middleware, array $aliases): array
             $entry[$class]['middleware'] = self::resolveAliases($options['middleware'], $aliases);
         }
 
+        foreach (['then', 'else'] as $branch) {
+            if (isset($options[$branch]) && is_array($options[$branch])) {
+                $entry[$class][$branch] = self::resolveAliases($options[$branch], $aliases);
+            }
+        }
+
         if (isset($options['body']['middleware']) && is_array($options['body']['middleware'])) {
             $entry[$class]['body']['middleware'] = self::resolveAliases(
                 $options['body']['middleware'],
