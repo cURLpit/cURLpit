@@ -30,7 +30,7 @@ composer require guzzlehttp/psr7
 | Branching | None | `JumpMiddleware`, `IfMiddleware` |
 | Looping | None | `LoopMiddleware` + `LoopContext` |
 | Collection mapping | None | `MapMiddleware` + `CollectMiddleware` |
-| Flow control | None | `BreakMiddleware`, `ContinueMiddleware`, `HaltMiddleware` |
+| Flow control | None | `BreakMiddleware`, `ContinueMiddleware`, `HaltMiddleware`, `AbortMiddleware` |
 | HTTP client | None | `HttpMiddleware` (Guzzle → cURL → file_get_contents) |
 | State | Informal | Explicit Set/Get/Inc/Dec middleware |
 | Error handling | Manual | Built-in `ErrorHandlerMiddleware` |
@@ -185,6 +185,7 @@ Operators: `eq`, `neq`, `gt`, `gte`, `lt`, `lte`. Without an operator, truthy ch
 * **`IncrementMiddleware`** / **`DecrementMiddleware`** – numeric counters in request attributes
 * **`NoopMiddleware`** – passes the request unchanged. Used as a label anchor (e.g. in `IfMiddleware` else branches) or as a placeholder.
 * **`HaltMiddleware`** – terminates the pipeline immediately and returns a response without calling the next handler. Options: `status_code` (static, default 200), `status_attr` (read the status from a request attribute), `body_attr` (use the value of a request attribute as the body; arrays are JSON-encoded) and `content_type` (header used together with `body_attr`, default `text/plain; charset=utf-8`).
+* **`AbortMiddleware`** – emergency exit. Sends an optional response (same options as `Halt`, but the default status is 500) straight to the client with the `Emitter` and ends the process with `exit`. Unlike `Halt`, whose response still travels back through the middleware before it, nothing after it and nothing on the way back runs: no logging, no database write, and no headers that outer middleware would have added (CORS, security headers). Use it only when no further side effect may happen, and prefer `Halt` otherwise. `exit` still runs shutdown functions and destructors; do not use `Abort` with long-running runtimes (Swoole, RoadRunner, FrankenPHP worker mode), where it would stop the whole worker.
 * **`LoopContext`** – mutable state container for loop iterations
 * **`MapAccumulator`** – mutable result container for `MapMiddleware` iterations.
 * **`FlowSignal`** – small mutable object that carries break/continue signals from `BreakMiddleware`/`ContinueMiddleware` to the enclosing `LoopMiddleware`/`MapMiddleware`. The request stays immutable; only this shared object changes.
