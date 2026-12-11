@@ -1,0 +1,73 @@
+{
+    "use": {
+        "Http":    "Curlpit\\Core\\Middleware\\HttpMiddleware",
+        "Map":     "Curlpit\\Core\\Middleware\\MapMiddleware",
+        "Collect": "Curlpit\\Core\\Middleware\\CollectMiddleware",
+        "Errors":  "Curlpit\\Core\\Middleware\\ErrorHandlerMiddleware",
+        "Halt":    "Curlpit\\Core\\Middleware\\HaltMiddleware"
+    },
+    "middleware": [
+        {
+            "Errors": { "debug": false }
+        },
+        {
+            "Http": {
+                "url": "https://jsonplaceholder.typicode.com/posts?_limit=5",
+                "method": "GET",
+                "headers": { "Accept": "application/json" },
+                "store_response_as": "posts_raw",
+                "store_status_as":   "posts_status",
+                "timeout": 10
+            }
+        },
+        {
+            "Map": {
+                "source_attr":      "posts_raw",
+                "item_attr":        "current_post",
+                "result_attr":      "final_results",
+                "accumulator_attr": "__map_posts",
+                "max_iterations":   100,
+                "middleware": [
+                    {
+                        "Http": {
+                            "url": "https://dummyjson.com/posts/{attr:current_post.id}/comments",
+                            "method": "GET",
+                            "headers": { "Accept": "application/json" },
+                            "store_response_as": "comments_raw",
+                            "timeout": 10
+                        }
+                    },
+                    {
+                        "Http": {
+                            "url": "https://reqres.in/api/users/{attr:current_post.userId}",
+                            "method": "GET",
+                            "headers": {
+                                "Accept":    "application/json",
+                                "x-api-key": "{env:REQRES_API_KEY}"
+                            },
+                            "store_response_as": "user_raw",
+                            "timeout": 10
+                        }
+                    },
+                    {
+                        "Collect": {
+                            "accumulator_attr": "__map_posts",
+                            "template": {
+                                "post":     "{attr:current_post}",
+                                "comments": "{attr:comments_raw}",
+                                "user":     "{attr:user_raw}"
+                            }
+                        }
+                    }
+                ]
+            }
+        },
+        {
+            "Halt": {
+                "body_attr":    "final_results",
+                "status_attr":  "posts_status",
+                "content_type": "application/json"
+            }
+        }
+    ]
+}
