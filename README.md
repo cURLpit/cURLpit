@@ -43,7 +43,9 @@ Extend `Application`, override `instantiate()` to wire up your dependencies, poi
 
 ```php
 use Curlpit\App\Application;
+use Curlpit\Core\ConfigLoader;
 use Curlpit\Core\Emitter;
+use Psr\Http\Server\MiddlewareInterface;
 
 class MyApp extends Application
 {
@@ -113,7 +115,7 @@ All middleware that accepts string values supports token interpolation via `Inte
 | `{attr:key}` | Request attribute |
 | `{attr:key.nested.path}` | Dot-notation into array attribute |
 | `{context:key}` | LoopContext value |
-| `{env:VAR_NAME}` | Environment variable (`.env` via phpdotenv) |
+| `{env:VAR_NAME}` | Environment variable (`$_ENV`, then `getenv()`). Curlpit does not load `.env` files; your application does, e.g. with `vlucas/phpdotenv`. |
 
 ```json
 "url":     "https://api.example.com/users/{attr:current_post.userId}",
@@ -125,7 +127,7 @@ Custom token types can be added by extending `Curlpit\Core\Interpolator::resolve
 ### Environment-aware configuration
 
 The `{env:...}` token makes the same `middleware.json` work across environments
-without any PHP code changes – only `.env` differs:
+without any PHP code changes – only the environment differs (for example the `.env` file your application loads):
 
 ```
 # .env.dev
@@ -169,7 +171,7 @@ Operators: `eq`, `neq`, `gt`, `gte`, `lt`, `lte`. Without an operator, truthy ch
 * **`RequestHandler`** – PSR-15 handler with program counter and label-based jumps
 * **`JumpMiddleware`** – conditional branch to a named label (`else_label` for two-way branch)
 * **`IfMiddleware`** – compile-time construct translating to `Jump` + label combinations. Both `then` and `else` support full nested pipelines. `else` is optional.
-* **`LoopMiddleware`** – repeat a sub-handler while a condition holds
+* **`LoopMiddleware`** – repeat a sub-handler while a condition holds. Options: `condition`, `body.middleware` (the pipeline to repeat) and `max_iterations` (default 100). Loop state that the condition should see belongs in the `LoopContext` (`{ "type": "context", ... }`).
 * **`BreakMiddleware`** – breaks out of the enclosing `LoopMiddleware` or `MapMiddleware`. Analogous to C's `break`.
 * **`ContinueMiddleware`** – skips the remainder of the current iteration. Analogous to C's `continue`.
 * **`TryMiddleware`** – execute a sub-handler, jump to catch label on exception
@@ -177,15 +179,15 @@ Operators: `eq`, `neq`, `gt`, `gte`, `lt`, `lte`. Without an operator, truthy ch
 * **`CollectMiddleware`** – gathers key-value pairs from request attributes, LoopContext, and env vars into `MapAccumulator`. Must be used inside a `MapMiddleware` pipeline.
 * **`HttpMiddleware`** – outgoing HTTP request with transport fallback: Guzzle → cURL → file_get_contents. Supports full token interpolation in URL, headers, and body.
 * **`RoutingMiddleware`** – path pattern matching with `{param}` placeholders, 404/405 aware
-* **`DispatchMiddleware`** – resolves and calls the matched handler via an injected resolver callable
-* **`ErrorHandlerMiddleware`** – catches all exceptions, returns JSON or plaintext based on Accept header
+* **`DispatchMiddleware`** – resolves and calls the matched handler via an injected resolver callable. Register it with `$app->registerResolver('callable', fn () => fn (string $class) => new $class());` (return any PSR-15 `RequestHandlerInterface`).
+* **`ErrorHandlerMiddleware`** – catches all exceptions and answers with JSON when the `Accept` header contains `application/json`, plaintext otherwise. With `"debug": true` the response contains the exception class, message, file and stack trace: **never enable it in production**. Default is `false`.
 * **`SetVariableMiddleware`** / **`GetVariableMiddleware`** – read/write request attributes
 * **`IncrementMiddleware`** / **`DecrementMiddleware`** – numeric counters in request attributes
 * **`NoopMiddleware`** – passes the request unchanged. Used as a label anchor (e.g. in `IfMiddleware` else branches) or as a placeholder.
-* **`HaltMiddleware`** – terminates the pipeline immediately and returns a response without calling the next handler. Supports static `status_code` and dynamic `status_attr`.
+* **`HaltMiddleware`** – terminates the pipeline immediately and returns a response without calling the next handler. Options: `status_code` (static, default 200), `status_attr` (read the status from a request attribute), `body_attr` (use the value of a request attribute as the body; arrays are JSON-encoded) and `content_type` (header used together with `body_attr`, default `text/plain; charset=utf-8`).
 * **`LoopContext`** – mutable state container for loop iterations
 * **`MapAccumulator`** – mutable result container for `MapMiddleware` iterations.
-* **`FlowSignal`** – mutable PSR-7 compliant signal object for break/continue communication between `BreakMiddleware`/`ContinueMiddleware` and the enclosing loop.
+* **`FlowSignal`** – small mutable object that carries break/continue signals from `BreakMiddleware`/`ContinueMiddleware` to the enclosing `LoopMiddleware`/`MapMiddleware`. The request stays immutable; only this shared object changes.
 * **`Interpolator`** – unified token resolver shared by `HttpMiddleware`, `CollectMiddleware`, and any custom middleware. Extensible via `resolveToken()` override.
 * **`ConfigLoader`** – loads and validates `middleware.json` with `use` alias resolution, standalone and cacheable
 * **`Emitter`** – sends PSR-7 responses to the SAPI with chunked streaming
@@ -267,6 +269,8 @@ Operators: `eq`, `neq`, `gt`, `gte`, `lt`, `lte`. Without an operator, truthy ch
 
 Any PSR-15 compliant middleware works with Curlpit without modification or wrappers – including inside loops, maps, and try bodies. Curlpit's flow control state (`__pc`, `__jump_to`, `__flow_signal`) travels in request attributes and is invisible to third-party middleware.
 
+Requests and responses stay immutable PSR-7 messages. The few mutable helpers (`LoopContext`, `MapAccumulator`, `FlowSignal`) are plain objects that travel as attribute *values*, so an inner pipeline can report back to its loop or map; they never replace the messages themselves.
+
 ### Static wiring (explicit)
 
 For middleware with complex constructor dependencies, wire them up in `instantiate()`:
@@ -314,7 +318,7 @@ composer require middlewares/access-log monolog/monolog
               [
                 {
                   "class": "Monolog\\Handler\\StreamHandler",
-                  "args": ["../logs/access.log", 200]
+                  "args": ["/var/log/myapp/access.log", 200]
                 }
               ]
             ]
@@ -335,8 +339,9 @@ composer require middlewares/http-authentication
 ```
 
 Generate a password hash – the middleware uses `password_verify()` internally,
-so plain text passwords will never match. The hash is safe to store in
-`middleware.json`: even if the file is exposed, it cannot be reversed.
+so plain text passwords will never match. Only the hash goes into `middleware.json`,
+never the password. A hash cannot be reversed, but a weak password can still be
+guessed from it, so keep the file out of public reach and use strong passwords.
 
 ```
 php -r "echo password_hash('your_password', PASSWORD_DEFAULT);"
@@ -378,10 +383,10 @@ $response = $app->handle($serverRequest);
 
 ## Complete example
 
-See `middleware.example.json` for a full pipeline demonstrating all built-in middleware
-working together: multi-API aggregation across 3 domains, conditional branching,
-iteration flow control with break/continue, environment-based auth, and graceful
-error handling with halt.
+See [`middleware.example.json`](middleware.example.json): a pipeline that fetches posts from one API, then
+for every post fetches its comments and its author from two other APIs (`MapMiddleware` +
+`CollectMiddleware`), authenticates with a key from the environment (`REQRES_API_KEY`), and answers with the
+aggregated JSON through `HaltMiddleware`. Errors are handled by `ErrorHandlerMiddleware`.
 
 ## Example project
 
