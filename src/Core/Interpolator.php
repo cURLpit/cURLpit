@@ -91,6 +91,15 @@ class Interpolator
 
     private function getEnv(string $name): string|null
     {
+        return self::env($name);
+    }
+
+    /**
+     * Looks up an environment variable exactly like an {env:...} token does:
+     * $_ENV first, then getenv(). Returns null when the variable is not set.
+     */
+    public static function env(string $name): ?string
+    {
         if (isset($_ENV[$name])) {
             return (string) $_ENV[$name];
         }

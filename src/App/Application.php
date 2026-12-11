@@ -122,6 +122,24 @@ class Application
         $this->resolvers[$type] = $factory;
     }
 
+    /**
+     * Resolves {env:NAME} tokens in a string option while the pipeline is built, with the same
+     * lookup as the runtime Interpolator. An unknown variable leaves the token as-is.
+     * {attr:...} and {context:...} are request-time tokens and are never touched here.
+     */
+    private function resolveEnv(mixed $value): mixed
+    {
+        if (!is_string($value) || !str_contains($value, '{env:')) {
+            return $value;
+        }
+
+        return preg_replace_callback(
+            '/\{env:([^}]+)\}/',
+            static fn(array $m): string => \Curlpit\Core\Interpolator::env($m[1]) ?? $m[0],
+            $value,
+        );
+    }
+
     private function autowire(string $class, array $options, ?ContainerResolver $resolver = null): MiddlewareInterface
     {
         $ref  = new \ReflectionClass($class);
@@ -194,7 +212,7 @@ if ($type === \Curlpit\Core\Interpolator::class) {
 
             // Scalar from options
             if (array_key_exists($name, $options)) {
-                $args[] = $options[$name];
+                $args[] = $this->resolveEnv($options[$name]);
                 continue;
             }
 

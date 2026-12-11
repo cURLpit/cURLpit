@@ -139,6 +139,16 @@ PAYMENTS_API_URL=https://api.stripe.com
 "url": "{env:PAYMENTS_API_URL}/transactions/{attr:order.id}"
 ```
 
+`{env:...}` is also resolved when the pipeline is built, in the scalar options passed to a
+middleware constructor, so connection settings can come from the environment too:
+
+```json
+{ "MyApp\\Db\\PdoMiddleware": { "dsn": "mysql:host={env:DB_HOST};dbname={env:DB_NAME}" } }
+```
+
+A variable that is not set leaves the token as-is. `{attr:...}` and `{context:...}` are request-time
+tokens and are never touched at build time.
+
 ## Condition DSL
 
 ```
