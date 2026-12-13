@@ -15,9 +15,7 @@ use Psr\Http\Message\ServerRequestInterface;
  * - {context:key}          → LoopContext::get('key')
  * - {env:VAR_NAME}         → getenv('VAR_NAME') / $_ENV['VAR_NAME']
  *
- * If a token is the entire value (not embedded in a larger string),
- * the raw type is preserved (array, int, bool, etc.).
- * If embedded in a larger string, all tokens are cast to string.
+ * A token is always cast to string: arrays become JSON, null becomes an empty string.
  *
  * New token types can be added by extending resolveToken().
  */
@@ -39,12 +37,7 @@ class Interpolator
             return $value;
         }
 
-        // Full-value single token – preserve raw type
-        if (preg_match('/^' . self::TOKEN_PATTERN . '$/', $value, $matches)) {
-            return $this->resolveToken($matches[1], $matches[2], $request, $ctx);
-        }
-
-        // Inline token(s) – interpolate as string
+        // Tokens are interpolated as strings, also when a token is the whole value
         return preg_replace_callback(
             self::TOKEN_PATTERN,
             function (array $m) use ($request, $ctx): string {
